@@ -17,9 +17,10 @@ prometheus-client>=0.21.0
 structlog>=24.4.0
 psycopg[binary]>=3.2.0
 
+edge-tts>=6.1.19
+
 # Optional AI / Media providers (install as needed; see README.md)
 # faster-whisper>=1.0.3
-# edge-tts>=6.1.19
 # pyannote.audio>=3.3.2
 # demucs>=4.0.1
 # sentry-sdk[fastapi]>=2.18.0
