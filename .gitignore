@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+*.db
+*.sqlite3
+
+# Environment & Secrets
+.env
+.env.local
+.env.production
+
+# Local storage & temp processing
+storage/
+tmp_work/
+backend/storage/
+backend/tmp_work/
+backend/*.db
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
