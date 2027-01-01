@@ -2,13 +2,13 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: cinedub
-      POSTGRES_USER: cinedub
-      POSTGRES_PASSWORD: cinedub_change_me
+      POSTGRES_DB: ${POSTGRES_DB:-cinedub}
+      POSTGRES_USER: ${POSTGRES_USER:-cinedub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cinedub"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cinedub}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -20,9 +20,9 @@ services:
 
   backend:
     build: ./backend
-    env_file: .env.example
+    env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://cinedub:cinedub_change_me@postgres:5432/cinedub
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cinedub}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-cinedub}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
@@ -39,9 +39,9 @@ services:
   worker:
     build: ./backend
     command: celery -A app.workers.celery_app:celery_app worker --loglevel=info --concurrency=2
-    env_file: .env.example
+    env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://cinedub:cinedub_change_me@postgres:5432/cinedub
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cinedub}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-cinedub}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
@@ -56,7 +56,11 @@ services:
         condition: service_started
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-}
     depends_on:
       - backend
 

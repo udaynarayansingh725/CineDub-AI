@@ -1,13 +1,16 @@
 """Dubbing conversion jobs API routes and WebSocket live progress."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, get_db
 from app.deps import get_current_user
-from app.models import Language, ProcessingJob, Project, User, VideoFile
+from app.models import Language, ProcessingJob, Project, Subscription, UsageRecord, User, VideoFile
 from app.schemas import DubbingStartRequest, ProcessingJobResponse
+from app.security import decode_access_token
 from app.workers.celery_app import dispatch_dubbing_job
 
 router = APIRouter(tags=["dubbing"])
@@ -40,6 +43,31 @@ def start_dubbing(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported target language '{payload.target_language}'.",
         )
+
+    if current_user.role != "admin":
+        sub = (
+            db.query(Subscription)
+            .filter(Subscription.user_id == current_user.id, Subscription.status == "active")
+            .order_by(Subscription.created_at.desc())
+            .first()
+        )
+        if sub and sub.monthly_minutes_quota > 0:
+            window_start = datetime.now(timezone.utc) - timedelta(days=30)
+            used_minutes = (
+                db.query(func.coalesce(func.sum(UsageRecord.minutes_processed), 0.0))
+                .filter(
+                    UsageRecord.user_id == current_user.id,
+                    UsageRecord.created_at >= window_start,
+                )
+                .scalar()
+                or 0.0
+            )
+            requested_minutes = (source.duration_seconds or 0.0) / 60.0
+            if used_minutes >= sub.monthly_minutes_quota or (used_minutes + requested_minutes) > sub.monthly_minutes_quota:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Monthly dubbing quota exceeded ({used_minutes:.1f}/{sub.monthly_minutes_quota} minutes used).",
+                )
 
     job = ProcessingJob(
         project_id=project.id,
@@ -107,8 +135,36 @@ def cancel_job(
     return ProcessingJobResponse.model_validate(job)
 
 
+def _extract_ws_token(websocket: WebSocket) -> str | None:
+    token = websocket.query_params.get("token")
+    if token:
+        return token.strip()
+    auth_header = websocket.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    return None
+
+
 @router.websocket("/ws/jobs/{job_id}")
 async def job_progress_ws(websocket: WebSocket, job_id: str):
+    token = _extract_ws_token(websocket)
+    claims = decode_access_token(token) if token else None
+    user_id = claims.get("sub") if claims else None
+    if not user_id:
+        await websocket.close(code=1008, reason="Authentication required.")
+        return
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+        job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+        project = db.query(Project).filter(Project.id == job.project_id).first() if job else None
+        if not user or not job or not project or (project.user_id != user.id and user.role != "admin"):
+            await websocket.close(code=1008, reason="Forbidden.")
+            return
+    finally:
+        db.close()
+
     await websocket.accept()
     try:
         while True:

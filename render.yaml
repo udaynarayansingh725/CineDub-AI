@@ -1,5 +1,12 @@
 # Render Blueprint for CineDub AI
 # Docs: https://render.com/docs/blueprint-spec
+#
+# IMPORTANT for production deployments:
+# - Free web services spin down and have an ephemeral local filesystem (files wiped on restart/deploy).
+#   Switch STORAGE_BACKEND to "s3" or "r2" and configure S3_* env vars for persistent video storage.
+# - Free web services have 512 MB RAM and run FFmpeg in-process (USE_LOCAL_WORKER=true).
+#   For real movies, upgrade to a paid instance + Redis + dedicated Celery worker service.
+# - Free Render Postgres databases expire after 30 days.
 
 databases:
   - name: cinedub-db
@@ -22,6 +29,10 @@ services:
         value: "false"
       - key: SECRET_KEY
         generateValue: true
+      - key: METRICS_TOKEN
+        generateValue: true
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false # Set to your admin account email before first signup
       - key: DATABASE_URL
         fromDatabase:
           name: cinedub-db
@@ -29,11 +40,21 @@ services:
       - key: USE_LOCAL_WORKER
         value: "true"
       - key: STORAGE_BACKEND
-        value: local
+        value: local # Recommended for prod: s3 or r2
       - key: LOCAL_STORAGE_DIR
         value: /app/storage
       - key: TEMP_WORK_DIR
         value: /app/tmp_work
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
       - key: CORS_ORIGINS
         sync: false # Set to your frontend Render URL, e.g. https://cinedub-frontend.onrender.com
       - key: STT_PROVIDER
@@ -55,7 +76,7 @@ services:
     name: cinedub-frontend
     runtime: static
     rootDir: frontend
-    buildCommand: npm install && npm run build
+    buildCommand: npm ci && npm run build
     staticPublishPath: dist
     envVars:
       - key: VITE_API_BASE_URL

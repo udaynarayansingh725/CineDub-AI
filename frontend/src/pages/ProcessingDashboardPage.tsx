@@ -42,18 +42,31 @@ export function ProcessingDashboardPage() {
     };
 
     void fetchJob();
-    try {
-      ws = new WebSocket(`${WS_BASE_URL}/ws/jobs/${jobId}`);
-      ws.onmessage = (evt) => {
-        const payload = JSON.parse(evt.data);
-        if (!payload.error && active) {
-          setJob((prev) => ({ ...(prev || ({} as ProcessingJob)), ...payload }));
-        }
-      };
-      ws.onerror = () => {
+    const token = localStorage.getItem('cinedub_token');
+    if (token) {
+      try {
+        const wsUrl = `${WS_BASE_URL}/ws/jobs/${jobId}?token=${encodeURIComponent(token)}`;
+        ws = new WebSocket(wsUrl);
+        ws.onmessage = (evt) => {
+          const payload = JSON.parse(evt.data);
+          if (!payload.error && active) {
+            setJob((prev) => ({ ...(prev || ({} as ProcessingJob)), ...payload }));
+          }
+        };
+        ws.onerror = () => {
+          if (!timer && active) {
+            timer = window.setInterval(fetchJob, 2500);
+          }
+        };
+        ws.onclose = (evt) => {
+          if (evt.code === 1008 && !timer && active) {
+            timer = window.setInterval(fetchJob, 2500);
+          }
+        };
+      } catch {
         timer = window.setInterval(fetchJob, 2500);
-      };
-    } catch {
+      }
+    } else {
       timer = window.setInterval(fetchJob, 2500);
     }
 

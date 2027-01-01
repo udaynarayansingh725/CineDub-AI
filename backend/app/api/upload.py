@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.deps import get_current_user
 from app.media.ffprobe_inspector import inspect_media, is_binary_available
-from app.models import Project, User, VideoFile
+from app.models import Project, Subscription, User, VideoFile
 from app.schemas import (
     UploadCompleteRequest,
     UploadInitiateRequest,
@@ -53,10 +53,22 @@ def initiate_upload(
             detail=f"Unsupported video format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_VIDEO_EXTENSIONS))}.",
         )
 
-    if payload.file_size_bytes > settings.max_upload_size_bytes:
+    max_allowed_bytes = settings.max_upload_size_bytes
+    if current_user.role != "admin":
+        sub = (
+            db.query(Subscription)
+            .filter(Subscription.user_id == current_user.id, Subscription.status == "active")
+            .order_by(Subscription.created_at.desc())
+            .first()
+        )
+        if sub and sub.max_file_size_mb > 0:
+            max_allowed_bytes = min(max_allowed_bytes, sub.max_file_size_mb * 1024 * 1024)
+
+    if payload.file_size_bytes > max_allowed_bytes:
+        max_mb = max_allowed_bytes // (1024 * 1024)
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds maximum allowed size of {settings.max_upload_size_mb} MB.",
+            detail=f"File exceeds maximum allowed size of {max_mb} MB for your plan.",
         )
 
     safe_name = _safe_filename(payload.filename)
@@ -89,6 +101,13 @@ def complete_upload(
     project = db.query(Project).filter(Project.id == payload.project_id).first()
     if not project or (project.user_id != current_user.id and current_user.role != "admin"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    expected_prefix = f"projects/{project.id}/"
+    if not payload.object_key.startswith(expected_prefix) or ".." in payload.object_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid object key for this project.",
+        )
 
     storage = get_storage()
     if not storage.exists(payload.object_key):

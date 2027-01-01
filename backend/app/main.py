@@ -1,6 +1,8 @@
 """CineDub AI FastAPI application entrypoint."""
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 import logging
+import threading
 import time
 
 from fastapi import FastAPI, Request
@@ -19,9 +21,46 @@ logging.basicConfig(
 )
 logger = logging.getLogger("cinedub.api")
 
+if settings.sentry_dsn:
+    try:
+        import sentry_sdk
+
+        sentry_sdk.init(dsn=settings.sentry_dsn, environment=settings.app_env)
+        logger.info("Sentry monitoring initialized.")
+    except ImportError:
+        logger.warning("SENTRY_DSN is set but sentry-sdk is not installed.")
+
+_rate_limit_lock = threading.Lock()
+_rate_limit_hits: dict[str, deque[float]] = defaultdict(deque)
+_RATE_LIMIT_EXEMPT_PATHS = {"/api/health", "/metrics"}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _is_rate_limited(client_ip: str, limit_per_minute: int) -> tuple[bool, int]:
+    if limit_per_minute <= 0:
+        return False, 0
+    now = time.monotonic()
+    window_start = now - 60.0
+    with _rate_limit_lock:
+        bucket = _rate_limit_hits[client_ip]
+        while bucket and bucket[0] < window_start:
+            bucket.popleft()
+        if len(bucket) >= limit_per_minute:
+            retry_after = max(1, int(60.0 - (now - bucket[0])) + 1)
+            return True, retry_after
+        bucket.append(now)
+    return False, 0
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.validate_production_settings()
     settings.ensure_dirs()
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
@@ -52,6 +91,16 @@ app.add_middleware(
 @app.middleware("http")
 async def add_security_and_timing_headers(request: Request, call_next):
     start = time.perf_counter()
+    if request.url.path not in _RATE_LIMIT_EXEMPT_PATHS and request.method != "OPTIONS":
+        limited, retry_after = _is_rate_limited(
+            _client_ip(request), settings.rate_limit_requests_per_minute
+        )
+        if limited:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Please try again shortly."},
+                headers={"Retry-After": str(retry_after)},
+            )
     try:
         response = await call_next(request)
     except Exception as exc:
@@ -61,6 +110,7 @@ async def add_security_and_timing_headers(request: Request, call_next):
     response.headers["X-Process-Time-Ms"] = str(duration_ms)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
 
 

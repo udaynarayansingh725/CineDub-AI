@@ -1,5 +1,7 @@
 """Health, subscriptions, admin overview, and Prometheus metrics routes."""
-from fastapi import APIRouter, Depends, Response
+import hmac
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from app.deps import get_current_user, require_admin
 from app.media.ffprobe_inspector import is_binary_available
 from app.models import ProcessingJob, Project, Subscription, UsageRecord, User
 from app.schemas import AdminOverviewResponse, SubscriptionResponse
+from app.security import decode_access_token
 
 router = APIRouter(tags=["system"])
 settings = get_settings()
@@ -32,7 +35,20 @@ def health():
 
 
 @router.get("/metrics")
-def metrics():
+def metrics(request: Request):
+    if not settings.prometheus_enabled:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Metrics disabled.")
+
+    auth_header = request.headers.get("authorization", "")
+    token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    if settings.metrics_token:
+        if not hmac.compare_digest(token, settings.metrics_token):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid metrics token.")
+    elif settings.app_env.lower() == "production":
+        claims = decode_access_token(token) if token else None
+        if not claims or claims.get("role") != "admin":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin authentication required.")
+
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

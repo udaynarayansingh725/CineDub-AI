@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -112,7 +113,7 @@ class VideoFile(Base, TimestampMixin):
     storage_key = Column(String(512), nullable=False, unique=True)
     original_filename = Column(String(255), nullable=False)
     mime_type = Column(String(120), nullable=True)
-    file_size_bytes = Column(Integer, default=0, nullable=False)
+    file_size_bytes = Column(BigInteger, default=0, nullable=False)
     container_format = Column(String(64), nullable=True)
     video_codec = Column(String(64), nullable=True)
     audio_codec = Column(String(64), nullable=True)
@@ -248,7 +249,7 @@ class UsageRecord(Base, TimestampMixin):
     project_id = Column(String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
     job_id = Column(String(36), ForeignKey("processing_jobs.id", ondelete="SET NULL"), nullable=True)
     minutes_processed = Column(Float, default=0.0, nullable=False)
-    storage_bytes_used = Column(Integer, default=0, nullable=False)
+    storage_bytes_used = Column(BigInteger, default=0, nullable=False)
     action = Column(String(64), nullable=False)  # dubbing | upload | export
 
     user = relationship("User", back_populates="usage_records")

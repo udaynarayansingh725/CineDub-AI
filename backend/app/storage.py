@@ -67,7 +67,7 @@ class LocalStorageProvider(StorageProvider):
     def _resolve_safe(self, object_key: str) -> Path:
         normalized = object_key.lstrip("/\\").replace("\\", "/")
         target = (self.base_dir / normalized).resolve()
-        if not str(target).startswith(str(self.base_dir)):
+        if not target.is_relative_to(self.base_dir):
             raise ValueError("Invalid storage object key (path traversal blocked).")
         return target
 

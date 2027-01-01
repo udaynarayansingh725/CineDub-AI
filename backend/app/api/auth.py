@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import Subscription, User
@@ -17,6 +18,7 @@ from app.schemas import (
 from app.security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+settings = get_settings()
 
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
@@ -28,12 +30,19 @@ def register(payload: UserRegisterRequest, db: Session = Depends(get_db)):
             detail="An account with this email already exists.",
         )
 
-    is_first_user = db.query(User).count() == 0
+    bootstrap_email = settings.bootstrap_admin_email.lower().strip()
+    if bootstrap_email:
+        role = "admin" if email == bootstrap_email else "user"
+    elif settings.app_env.lower() == "production":
+        role = "user"
+    else:
+        role = "admin" if db.query(User).count() == 0 else "user"
+
     user = User(
         email=email,
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
-        role="admin" if is_first_user else "user",
+        role=role,
     )
     db.add(user)
     db.flush()

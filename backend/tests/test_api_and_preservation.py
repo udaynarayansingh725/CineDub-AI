@@ -132,6 +132,136 @@ def test_auth_languages_projects_and_signed_upload_flow():
         assert comp.status_code == 200
         assert comp.json()["original_filename"] == "sample.mp4"
 
+        # Complete upload rejects object key from another project
+        bad_comp = client.post(
+            "/api/upload/complete",
+            headers=headers,
+            json={"project_id": project_id, "object_key": "projects/other-project/source/hack.mp4", "filename": "sample.mp4"},
+        )
+        assert bad_comp.status_code == 400
+
         # Cleanup
         del_res = client.delete(f"/api/projects/{project_id}", headers=headers)
         assert del_res.status_code == 204
+
+
+def test_production_config_validation_and_db_url_normalization():
+    import pytest
+    from app.config import Settings
+
+    s_postgres = Settings(database_url="postgres://user:pass@host/db")
+    assert s_postgres.normalized_database_url == "postgresql+psycopg://user:pass@host/db"
+
+    s_postgresql = Settings(database_url="postgresql://user:pass@host/db")
+    assert s_postgresql.normalized_database_url == "postgresql+psycopg://user:pass@host/db"
+
+    s_bad_debug = Settings(
+        app_env="production",
+        debug=True,
+        secret_key="a" * 40,
+    )
+    with pytest.raises(RuntimeError, match="DEBUG"):
+        s_bad_debug.validate_production_settings()
+
+    s_bad_secret = Settings(
+        app_env="production",
+        debug=False,
+        secret_key="change-me-to-a-long-random-secret-key-at-least-32-chars",
+    )
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        s_bad_secret.validate_production_settings()
+
+    s_ok = Settings(
+        app_env="production",
+        debug=False,
+        secret_key="x" * 48,
+    )
+    s_ok.validate_production_settings()
+
+
+def test_local_storage_blocks_sibling_prefix_traversal():
+    import pytest
+    from app.storage import LocalStorageProvider
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp) / "storage"
+        sibling = Path(tmp) / "storage_evil"
+        base.mkdir()
+        sibling.mkdir()
+        provider = LocalStorageProvider(base_dir=str(base))
+        with pytest.raises(ValueError, match="path traversal"):
+            provider._resolve_safe("../storage_evil/secret.mp4")
+
+
+def test_websocket_requires_auth():
+    from starlette.websockets import WebSocketDisconnect
+    import pytest
+
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect("/ws/jobs/nonexistent-job"):
+                pass
+        assert exc_info.value.code == 1008
+
+
+def test_upload_quota_and_metrics_protection(monkeypatch):
+    import uuid
+    from app.api import system as system_api
+
+    with TestClient(app) as client:
+        # First user (if DB fresh) may be admin; create two users so second is guaranteed role=user
+        for _ in range(2):
+            email = f"quota_{uuid.uuid4().hex[:8]}@example.com"
+            reg = client.post(
+                "/api/auth/register",
+                json={"full_name": "Quota User", "email": email, "password": "StrongPassword123!"},
+            )
+            assert reg.status_code == 201
+            token = reg.json()["access_token"]
+            role = reg.json()["user"]["role"]
+        assert role == "user"
+        headers = {"Authorization": f"Bearer {token}"}
+
+        proj = client.post(
+            "/api/projects",
+            headers=headers,
+            json={"title": "Huge Film", "quality_mode": "original", "rights_confirmed": True},
+        )
+        assert proj.status_code == 201
+        project_id = proj.json()["id"]
+
+        # Free plan max_file_size_mb is 1024 MB; 2000 MB must be rejected with 413
+        init = client.post(
+            "/api/upload/initiate",
+            headers=headers,
+            json={
+                "project_id": project_id,
+                "filename": "huge.mp4",
+                "file_size_bytes": 2000 * 1024 * 1024,
+                "content_type": "video/mp4",
+                "rights_confirmed": True,
+            },
+        )
+        assert init.status_code == 413
+
+        client.delete(f"/api/projects/{project_id}", headers=headers)
+
+        # /metrics requires METRICS_TOKEN when configured
+        monkeypatch.setattr(system_api.settings, "metrics_token", "top-secret-metrics")
+        assert client.get("/metrics").status_code == 401
+        assert client.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert client.get("/metrics", headers={"Authorization": "Bearer top-secret-metrics"}).status_code == 200
+
+
+def test_rate_limiter_returns_429(monkeypatch):
+    from app import main as app_main
+
+    monkeypatch.setattr(app_main.settings, "rate_limit_requests_per_minute", 2)
+    app_main._rate_limit_hits.clear()
+    with TestClient(app) as client:
+        assert client.get("/api/languages").status_code == 200
+        assert client.get("/api/languages").status_code == 200
+        r3 = client.get("/api/languages")
+        assert r3.status_code == 429
+        assert "Retry-After" in r3.headers
+    app_main._rate_limit_hits.clear()

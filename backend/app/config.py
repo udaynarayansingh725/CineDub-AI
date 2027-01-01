@@ -83,8 +83,12 @@ class Settings(BaseSettings):
     # Monitoring & Rate limiting
     sentry_dsn: str = ""
     prometheus_enabled: bool = True
+    metrics_token: str = ""
     log_level: str = "INFO"
     rate_limit_requests_per_minute: int = 120
+
+    # Admin bootstrap (used in production instead of auto-promoting the first registrant)
+    bootstrap_admin_email: str = ""
 
     @property
     def cors_origin_list(self) -> List[str]:
@@ -93,6 +97,30 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def normalized_database_url(self) -> str:
+        url = self.database_url
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+psycopg://", 1)
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+psycopg://", 1)
+        return url
+
+    def validate_production_settings(self) -> None:
+        if self.app_env.lower() != "production":
+            return
+        insecure_defaults = {
+            "dev-only-change-me-in-production-cinedub-ai-secret-key-2026",
+            "change-me-to-a-long-random-secret-key-at-least-32-chars",
+            "",
+        }
+        if self.debug:
+            raise RuntimeError("DEBUG must be false when APP_ENV=production.")
+        if self.secret_key in insecure_defaults or len(self.secret_key) < 32:
+            raise RuntimeError(
+                "SECRET_KEY must be set to a unique random value of at least 32 characters in production."
+            )
 
     def ensure_dirs(self) -> None:
         Path(self.local_storage_dir).mkdir(parents=True, exist_ok=True)
